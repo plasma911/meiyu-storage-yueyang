@@ -234,7 +234,7 @@ function renderHour() {
     const data = state.run.hourly[id];
     const battery = state.context?.battery[state.caseKey]?.[id]?.[i];
     const card = node("article",undefined,"compare-card");
-    if (id === "S4") card.classList.add("adaptive");
+    card.style.setProperty("--strategy-accent",strategies[id][1]);
     card.append(node("h3",strategyLabel(id)));
     const metrics = node("dl");
     metrics.append(

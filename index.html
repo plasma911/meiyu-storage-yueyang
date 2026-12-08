@@ -6,16 +6,16 @@
 <meta name="description" content="从岳阳公开检修时段出发，交互比较光储备用策略的关键缺供、购电成本和期末储备。">
 <meta name="theme-color" content="#102b32">
 <title>梅雨智储 · 调度评估台</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=2">
 <script defer src="plotly.min.js"></script>
-<script defer src="app.js"></script>
+<script defer src="app.js?v=2"></script>
 </head>
 <body>
 <a class="skip" href="#setup">跳到工况设置</a>
 <header class="mast">
  <div class="shell nav">
   <a class="brand" href="#top"><span class="brand-icon" aria-hidden="true">ϟ</span>梅雨智储</a>
-  <nav aria-label="站内导航"><a href="#setup">工况回放</a><a href="#trade">策略评估</a><a href="#evidence">模型与数据</a></nav>
+  <nav aria-label="站内导航"><a href="#forecast">光伏预测</a><a href="#timeline">时序回放</a><a href="#trade">策略评估</a><a href="#evidence">模型与数据</a></nav>
   <button class="review-btn" id="tour-open" type="button">答辩导览</button>
  </div>
 </header>
@@ -38,22 +38,49 @@
 </section>
 <main class="shell">
 <section class="panel forecast-preview" id="forecast" aria-labelledby="forecast-heading">
-  <div class="section-head"><div><p class="kicker">答辩案例 · 岳阳检修日</p>
-  <h2 id="forecast-heading">未来 24 小时光伏功率预测</h2></div></div>
-  <p class="forecast-caption">起报时间为 2025 年 6 月 13 日 06:00（北京时间）。P2 使用 ECMWF 归档天气，P1 使用历史滞后特征。参考出力由 ERA5 驱动物理模型计算。</p>
+  <div class="section-head"><div><p class="kicker">历史回放 · 岳阳检修日</p>
+  <h2 id="forecast-heading">未来 24 小时光伏功率预测</h2></div>
+  <a class="button outline" href="forecast-24h.csv" download>下载 24 小时预测 CSV</a></div>
+  <p class="forecast-caption">2025 年 6 月 13 日 06:00 起报（北京时间）。P2 使用 ECMWF 归档天气，P1 使用 XGBoost 与历史滞后特征。参考出力由 ERA5 驱动的物理模型计算。</p>
 
   <div class="forecast-kpis">
     <div><span>P2 预计 24 小时发电量</span><strong>469.04 kWh</strong></div>
     <div><span>P2 峰值功率和时刻</span><strong>54.88 kW · 06-13 12:00</strong></div>
-    <div><span>预计检修窗口</span><strong>06-13 06:00–16:00</strong></div>
+    <div><span>公告检修窗口</span><strong>06-13 06:00–16:00</strong></div>
   </div>
+  <div id="forecast-interactive" hidden>
+    <div class="forecast-workspace">
+      <div class="forecast-chart">
+        <div class="forecast-toolbar">
+          <div id="forecast-layers" class="pill-group" role="group" aria-label="预测图层">
+            <button type="button" data-layer="pv" aria-pressed="true">光伏功率</button>
+            <button type="button" data-layer="weather" aria-pressed="false">辐照与降雨</button>
+          </div>
+          <span class="event-key"><i aria-hidden="true"></i>公告检修时段</span>
+        </div>
+        <div class="chart" id="forecast-plot" role="img" aria-label="逐小时光伏功率或气象回放"></div>
+        <label class="hour-control" for="forecast-hour">选择预测小时
+          <input id="forecast-hour" type="range" min="0" max="23" step="1" value="0">
+        </label>
+      </div>
+      <aside class="forecast-readout" aria-label="所选小时的光伏与气象">
+        <strong id="forecast-time"></strong>
+        <div id="forecast-values"></div>
+        <a class="button outline" id="forecast-jump" href="#timeline">查看同一小时的储能调度</a>
+      </aside>
+    </div>
+    <p class="forecast-caption" id="forecast-layer-note"></p>
+  </div>
+  <details class="forecast-data" id="forecast-data" open>
+  <summary>24 小时逐时数据表</summary>
   <div class="table-scroll"><table aria-label="未来24小时逐小时光伏预测">
     <thead><tr><th scope="col">北京时间</th><th scope="col">P2 预测<br>kW</th><th scope="col">P1 预测<br>kW</th><th scope="col">模拟参考<br>kW</th></tr></thead>
     <tbody><tr class=highlight><th scope="row">06-13 06:00</th><td>7.67</td><td>6.68</td><td>4.81</td></tr><tr class=highlight><th scope="row">06-13 07:00</th><td>18.44</td><td>13.96</td><td>12.32</td></tr><tr class=highlight><th scope="row">06-13 08:00</th><td>30.49</td><td>27.02</td><td>22.98</td></tr><tr class=highlight><th scope="row">06-13 09:00</th><td>41.44</td><td>33.30</td><td>42.35</td></tr><tr class=highlight><th scope="row">06-13 10:00</th><td>49.72</td><td>39.58</td><td>49.74</td></tr><tr class=highlight><th scope="row">06-13 11:00</th><td>49.84</td><td>42.80</td><td>57.18</td></tr><tr class=highlight><th scope="row">06-13 12:00</th><td>54.88</td><td>42.31</td><td>57.93</td></tr><tr class=highlight><th scope="row">06-13 13:00</th><td>53.59</td><td>39.35</td><td>48.14</td></tr><tr class=highlight><th scope="row">06-13 14:00</th><td>54.13</td><td>33.67</td><td>44.90</td></tr><tr class=highlight><th scope="row">06-13 15:00</th><td>47.51</td><td>26.89</td><td>42.30</td></tr><tr><th scope="row">06-13 16:00</th><td>35.28</td><td>20.95</td><td>34.72</td></tr><tr><th scope="row">06-13 17:00</th><td>19.01</td><td>12.06</td><td>20.70</td></tr><tr><th scope="row">06-13 18:00</th><td>7.03</td><td>4.69</td><td>7.53</td></tr><tr><th scope="row">06-13 19:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-13 20:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-13 21:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-13 22:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-13 23:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-14 00:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-14 01:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-14 02:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-14 03:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-14 04:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr><tr><th scope="row">06-14 05:00</th><td>0.00</td><td>0.00</td><td>0.00</td></tr></tbody></table></div>
-  <p class="forecast-caption">浅橙色行对应检修窗口。功率表示该小时的平均功率。案例为历史回放。</p>
-<a class="button outline" href="forecast-24h.csv" download>下载 24 小时预测 CSV</a></section>
+  <p class="forecast-caption">浅橙色行对应检修窗口。功率为各小时平均值。</p>
+  </details>
+</section>
  <section class="setup" id="setup">
-  <div class="section-head"><div><p class="kicker">工况设置</p><h2>把条件调到同一组，再比较策略</h2></div><button class="button outline" type="button" id="reset">恢复默认</button></div>
+  <div class="section-head"><div><p class="kicker">工况设置</p><h2>选择工况与对照策略</h2></div><button class="button outline" type="button" id="reset">恢复默认</button></div>
   <div class="controls" role="group" aria-label="工况设置">
    <label>供电情景<select id="scene"><option value="notice">岳阳检修 10 小时</option><option value="cap18">限电 18 kW</option><option value="normal">正常并网</option></select></label>
    <label>电池容量（kWh）<select id="capacity"><option>160</option><option selected>200</option><option>240</option></select></label>
@@ -66,24 +93,28 @@
   <div class="decision" id="decision" aria-live="polite"></div>
   <div class="metrics" id="metrics" aria-label="策略对比指标"></div>
   <section class="panel timeline" id="timeline">
-   <div class="section-head"><div><p class="kicker">时序回放</p><h2>这 72 小时，电量怎么变</h2></div>
+   <div class="section-head"><div><p class="kicker">时序回放</p><h2>同一小时，比较两种调度策略</h2></div>
     <div class="pill-group" id="ranges" role="group" aria-label="曲线显示范围"><button type="button" data-range="all" aria-pressed="true">72 小时</button><button type="button" data-range="day" aria-pressed="false">6 月 13 日</button><button type="button" data-range="notice" aria-pressed="false">06:00–16:00</button></div>
    </div>
    <div class="chart-actions">
     <fieldset id="series"><legend>显示策略</legend></fieldset>
-    <label for="inspect">逐时查看 <b id="hour-label"></b><input id="inspect" type="range" min="0" max="71" value="30" step="1"></label>
+    <div class="playback">
+     <button class="button outline" id="playback-toggle" type="button">播放</button>
+     <label for="inspect">逐时查看 <b id="hour-label"></b><input id="inspect" type="range" min="0" max="71" value="30" step="1"></label>
+    </div>
    </div>
+   <div class="hour-context" id="hour-context"></div>
+   <div class="compare-grid" id="hour-values"></div>
    <div class="plot-grid">
     <div class="plot-card"><h3>小时末 SOC</h3><div class="chart" id="soc" role="img" aria-label="各策略小时末电池荷电状态"></div></div>
     <div class="plot-card"><h3 id="power-title">S4 功率与缺供</h3><div class="chart" id="power" role="img" aria-label="光伏、负荷、购电和关键缺供逐时走势"></div></div>
    </div>
-   <div class="hour-grid" id="hour-values" aria-live="polite"></div>
   </section>
   <section class="panel" id="trade">
    <div class="section-head"><div><p class="kicker">策略评估</p><h2>少缺供，要花多少钱</h2></div>
     <div class="export-buttons"><button class="button outline" id="export-summary" type="button">指标 CSV</button><button class="button ink" id="export-hourly" type="button">逐时 CSV</button></div>
    </div>
-   <p class="subtext">横轴越靠左购电费越低，纵轴越靠下缺供越少。点选策略表可查看对应的逐时功率。</p>
+   <p class="subtext">横轴越靠左购电费越低，纵轴越靠下缺供越少。点选策略可切换时序功率图。下载的逐时 CSV 覆盖所选工况中的五种策略。</p>
    <div class="chart trade-chart" id="scatter" role="img" aria-label="购电成本与关键负荷缺供对照"></div>
    <div class="table-scroll"><table><thead><tr><th scope="col">策略</th><th scope="col">折算购电费<br>元</th><th scope="col">关键缺供<br>kWh</th><th scope="col">缺供<br>小时</th><th scope="col">最低 SOC<br>%</th><th scope="col">期末电量<br>kWh</th></tr></thead><tbody id="table"></tbody></table></div>
   </section>
@@ -91,7 +122,7 @@
  <section class="panel evidence" id="evidence">
   <div class="section-head"><div><p class="kicker">模型与数据</p><h2>结果是如何算出来的</h2></div><span class="evidence-window">2025 年留出评价</span></div>
   <div class="evidence-grid">
-   <div><h3>归档天气提高了历史回放预测精度</h3><p>以岳阳 ERA5 驱动的模拟光伏为评价基准，共 51,288 个起报与步长配对。</p>
+   <div><h3>2025 年光伏预测误差</h3><p>以岳阳 ERA5 驱动的模拟光伏为评价基准，共 51,288 个起报与步长配对。MAE 与 RMSE 单位均为 kW。</p>
     <div class="evidence-bars" id="forecast-bars"></div>
    </div>
    <div><h3>评委可以追溯到的输入</h3>

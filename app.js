@@ -11,11 +11,16 @@ const ranges = {all: [0, 72], day: [24, 48], notice: [30, 40]};
 const timeEnd = "2025-06-15 00:00:00";
 const outageStart = "2025-06-13 06:00:00";
 const outageEnd = "2025-06-13 16:00:00";
+const forecastStart = 30;
+const forecastHours = 24;
 const by = id => document.getElementById(id);
 const fmt = (v, digits = 1) => Number(v).toLocaleString("zh-CN", {minimumFractionDigits: digits, maximumFractionDigits: digits});
 const seriesIds = Object.keys(strategies);
 const chartConfig = {responsive:true, displaylogo:false, scrollZoom:false, modeBarButtonsToRemove:["lasso2d","select2d"]};
-const state = {payload:null, run:null, focus:"S4", range:"all", step:0, revision:0};
+const state = {
+  payload:null, context:null, run:null, caseKey:null, focus:"S4", range:"all", step:0, revision:0,
+  layer:"pv", forecastRevision:0, playback:null
+};
 const defaults = {scene:"notice", capacity:"200", model:"P2", baseline:"S2"};
 const getSelected = () => Object.fromEntries(Object.keys(defaults).map(id => [id, by(id).value]));
 const strategyLabel = id => id + " " + strategies[id][0];
@@ -112,14 +117,20 @@ function timestamp() {
   return state.run.hourly.S4.time[Number(by("inspect").value)];
 }
 
+function outageBand() {
+  return {type:"rect", xref:"x", yref:"paper", x0:outageStart,x1:outageEnd,y0:0,y1:1,
+    line:{width:0}, fillcolor:"#efaa72", opacity:.24, layer:"below"};
+}
+
+function cursor(time) {
+  return {type:"line",xref:"x",yref:"paper",x0:time,x1:time,y0:0,y1:1,
+    line:{color:"#2d6461",width:1.4,dash:"dot"}};
+}
+
 function markers() {
   const parts = [];
-  if (getSelected().scene === "notice") {
-    parts.push({type:"rect", xref:"x", yref:"paper", x0:outageStart,x1:outageEnd,y0:0,y1:1,
-      line:{width:0}, fillcolor:"#efaa72", opacity:.24, layer:"below"});
-  }
-  parts.push({type:"line",xref:"x",yref:"paper",x0:timestamp(),x1:timestamp(),y0:0,y1:1,
-    line:{color:"#2d6461",width:1.4,dash:"dot"}});
+  if (getSelected().scene === "notice") parts.push(outageBand());
+  parts.push(cursor(timestamp()));
   return parts;
 }
 
@@ -140,13 +151,22 @@ function line(data, values, label, color, unit, options = {}) {
 
 function selectHour(event) {
   const index = event?.points?.[0]?.pointNumber;
-  if (Number.isInteger(index) && index >= 0 && index < 72) {
-    by("inspect").value = String(index);
-    changeHour();
-  }
+  if (Number.isInteger(index) && index >= 0 && index < 72) goToHour(index);
+}
+
+function goToHour(index) {
+  pausePlayback();
+  if (!state.run) { renderForecastHour(); return; }
+  const [start,end] = ranges[state.range];
+  const expandsRange = index < start || index >= end;
+  if (expandsRange) setRange("all",false);
+  by("inspect").value = String(index);
+  changeHour();
+  if (expandsRange) renderCharts();
 }
 
 function renderCharts() {
+  if (typeof Plotly === "undefined") return;
   const run = state.run;
   const revision = ++state.revision;
   const series = visibleStrategies().map(id => line(run.hourly[id],run.hourly[id].soc, id+" "+strategies[id][0],strategies[id][1],"%"));
@@ -159,7 +179,7 @@ function renderCharts() {
   by("power-title").textContent = state.focus + " 功率与缺供";
   const power = [
     line(d,d.actual,"模拟光伏","#ad6427","kW"),
-    line(d,d.forecast,"首小时预测","#384e68","kW",{dash:"dot"}),
+    line(d,d.forecast,"逐小时滚动首步预测","#384e68","kW",{dash:"dot"}),
     line(d,d.load,"负荷","#267e68","kW"),
     line(d,d.grid,"购电","#27759a","kW"),
     {x:d.time,y:d.unserved,type:"bar",name:"关键缺供",marker:{color:"#c64e31"},hovertemplate:"%{y:.2f} kW<extra>关键缺供</extra>"}
@@ -200,40 +220,150 @@ function renderScatter() {
 
 function renderHour() {
   const i = Number(by("inspect").value);
-  const d = state.run.hourly[state.focus];
+  const {baseline,scene} = getSelected();
+  const d = state.run.hourly.S4;
   const time = d.time[i].slice(5,16);
   by("hour-label").textContent = time;
   by("inspect").setAttribute("aria-valuetext",time + " 北京时间");
-  const stats = [
-    [state.focus + " 小时末 SOC",fmt(d.soc[i])+"%"],["模拟光伏",fmt(d.actual[i])+" kW"],
-    ["购电",fmt(d.grid[i])+" kW"],["关键缺供",fmt(d.unserved[i],2)+" kW"]
-  ];
-  by("hour-values").replaceChildren(...stats.map(([label,value]) => {
-    const card=node("div",undefined,"hour-card");
-    card.append(node("span",label),node("b",value));
+  const context = [["滚动首步预测",d.forecast[i]],["模拟光伏",d.actual[i]],["负荷",d.load[i]]];
+  const condition = scene === "notice" && d.time[i] >= outageStart && d.time[i] < outageEnd
+    ? "检修时段" : scene === "notice" ? "检修窗口外" : scenes[scene];
+  by("hour-context").replaceChildren(node("strong",condition), ...context.map(
+    ([label,value]) => node("span",label + " " + fmt(value,2) + " kW")));
+  by("hour-values").replaceChildren(...["S4",baseline].map(id => {
+    const data = state.run.hourly[id];
+    const battery = state.context?.battery[state.caseKey]?.[id]?.[i];
+    const card = node("article",undefined,"compare-card");
+    if (id === "S4") card.classList.add("adaptive");
+    card.append(node("h3",strategyLabel(id)));
+    const metrics = node("dl");
+    metrics.append(
+      valueRow("小时末 SOC",fmt(data.soc[i],2)+"%"),
+      valueRow("关键缺供",fmt(data.unserved[i],2)+" kW"),
+      valueRow("购电",fmt(data.grid[i],2)+" kW")
+    );
+    if (battery) metrics.append(valueRow("电池充电 / 放电",battery.map(value => fmt(value,2)).join(" / ")+" kW"));
+    card.append(metrics);
     return card;
   }));
+  if (state.context && i >= forecastStart && i < forecastStart + forecastHours) {
+    by("forecast-hour").value = String(i - forecastStart);
+    renderForecastHour();
+  }
 }
 
 function changeHour() {
   if (!state.run) return;
   renderHour();
-  for (const id of ["soc","power"]) {
-    if (by(id).layout) Plotly.relayout(id,{shapes:markers()});
+  if (typeof Plotly !== "undefined") {
+    for (const id of ["soc","power"]) {
+      if (by(id).layout) Plotly.relayout(id,{shapes:markers()});
+    }
   }
 }
 
-function renderForecast() {
+function valueRow(label,value) {
+  const row = node("div");
+  row.append(node("dt",label),node("dd",value));
+  return row;
+}
+
+function renderForecastHour() {
+  const index = Number(by("forecast-hour").value);
+  const [time,p2,p1,reference] = state.context.forecast[index];
+  const [irradiance,rain,cloud] = state.context.weather[forecastStart + index];
+  by("forecast-hour").setAttribute("aria-valuetext",time.slice(5,16)+" 北京时间");
+  by("forecast-time").textContent = time.slice(5,16) + " · 北京时间";
+  const values = state.layer === "weather"
+    ? [["ERA5 辐照",fmt(irradiance,1)+" W/m²"],["ERA5 降雨",fmt(rain,2)+" mm"],["ERA5 云量",fmt(cloud,1)+"%"]]
+    : [["P2 预测",fmt(p2,2)+" kW"],["P1 预测",fmt(p1,2)+" kW"],["模拟参考",fmt(reference,2)+" kW"],
+       ["P2 与 P1 差值",signed(p2-p1)+" kW"]];
+  const list = node("dl");
+  list.append(...values.map(([label,value]) => valueRow(label,value)));
+  by("forecast-values").replaceChildren(list);
+  const chart = by("forecast-plot");
+  if (chart.layout) Plotly.relayout(chart,{shapes:[outageBand(),cursor(time)]});
+  for (const [rowIndex,row] of Array.from(by("forecast-data").querySelectorAll("tbody tr")).entries()) {
+    row.classList.toggle("current-hour",rowIndex === index);
+  }
+}
+
+async function drawForecast() {
+  const revision = ++state.forecastRevision;
+  const rows = state.context.forecast;
+  const data = {time:rows.map(row => row[0])};
+  const index = Number(by("forecast-hour").value);
+  const weather = state.context.weather.slice(forecastStart,forecastStart + forecastHours);
+  const showWeather = state.layer === "weather";
+  const traces = showWeather ? [
+    {x:data.time,y:weather.map(row => row[1]),type:"bar",name:"ERA5 降雨",yaxis:"y2",
+      marker:{color:"#96c3db"},hovertemplate:"%{y:.2f} mm<extra>ERA5 降雨</extra>"},
+    line(data,weather.map(row => row[0]),"ERA5 辐照","#a35a24","W/m²")
+  ] : [
+    line(data,rows.map(row => row[1]),"P2 · ECMWF 归档","#17685a","kW"),
+    line(data,rows.map(row => row[2]),"P1 · XGBoost","#705ca7","kW",{dash:"dash"}),
+    line(data,rows.map(row => row[3]),"ERA5 模拟参考","#a35a24","kW",{dash:"dot"})
+  ];
+  for (const trace of traces) if (trace.type === "scatter") trace.mode = "lines+markers";
+  const chart = by("forecast-plot");
+  await Plotly.react(chart,traces,{
+    ...baseLayout(),margin:{l:54,r:showWeather ? 57 : 16,t:32,b:45},hovermode:"x unified",
+    shapes:[outageBand(),cursor(data.time[index])],
+    xaxis:{...axisColors(),type:"date",tickformat:"%H:%M",nticks:6,title:"北京时间"},
+    yaxis:{...axisColors(),title:showWeather ? "辐照 (W/m²)" : "光伏功率 (kW)",rangemode:"tozero"},
+    ...(showWeather ? {yaxis2:{title:"降雨 (mm)",overlaying:"y",side:"right",rangemode:"tozero",showgrid:false}} : {})
+  },chartConfig);
+  if (revision !== state.forecastRevision) return;
+  chart.removeListener("plotly_click",selectForecastHour);
+  chart.on("plotly_click",selectForecastHour);
+  by("forecast-layer-note").textContent = showWeather
+    ? "气象图层为岳阳 ERA5 网格（29.25°N、113.25°E）的历史回放。"
+    : "此图的一次起报预测覆盖 24 小时。下方调度曲线使用各小时重新起报的首步预测。";
+  renderForecastHour();
+}
+
+function selectForecastHour(event) {
+  const index = event?.points?.[0]?.pointNumber;
+  if (Number.isInteger(index) && index >= 0 && index < forecastHours) {
+    by("forecast-hour").value = String(index);
+    goToHour(forecastStart + index);
+  }
+}
+
+function pausePlayback() {
+  if (state.playback === null) return;
+  window.clearInterval(state.playback);
+  state.playback = null;
+  by("playback-toggle").textContent = "播放";
+}
+
+function togglePlayback() {
+  if (state.playback !== null) { pausePlayback(); return; }
+  const control = by("inspect");
+  if (Number(control.value) >= Number(control.max)) {
+    control.value = control.min;
+    changeHour();
+  }
+  by("playback-toggle").textContent = "暂停";
+  state.playback = window.setInterval(() => {
+    const next = Number(control.value) + 1;
+    control.value = String(next);
+    changeHour();
+    if (next >= Number(control.max)) pausePlayback();
+  },900);
+}
+
+function renderValidation() {
   const rows = state.payload.forecast_validation;
   const peak = Math.max(...rows.map(r => r.mae_kw));
   by("forecast-bars").replaceChildren(...rows.map(row => {
     const bar = node("div",undefined,"bar-row");
-    bar.setAttribute("aria-label",row.model+" MAE "+fmt(row.mae_kw,2)+" kW");
+    bar.setAttribute("aria-label",row.model+" MAE "+fmt(row.mae_kw,2)+" kW，RMSE "+fmt(row.rmse_kw,2)+" kW");
     const rail = node("div",undefined,"bar-rail");
     const line = node("i");
     line.style.width = 100*row.mae_kw/peak+"%";
     rail.append(line);
-    bar.append(node("strong",row.model),rail,node("span",fmt(row.mae_kw,2)+" kW"));
+    bar.append(node("strong",row.model),rail,node("span","MAE "+fmt(row.mae_kw,2)+"  /  RMSE "+fmt(row.rmse_kw,2)));
     return bar;
   }));
 }
@@ -241,13 +371,15 @@ function renderForecast() {
 function show() {
   if (!state.payload) return;
   const {scene,capacity,model} = getSelected();
-  const result = state.payload.scenarios[scene + "-" + model + "-" + capacity];
+  const key = scene + "-" + model + "-" + capacity;
+  const result = state.payload.scenarios[key];
   if (!result) {
     by("status").textContent = "这组工况缺少已校核结果，请调整选择。";
     by("results").hidden = true;
     return;
   }
   state.run = result;
+  state.caseKey = key;
   by("results").hidden = false;
   by("status").textContent = scenes[scene] + " · " + capacity + " kWh · " + model + " · 已求解回放 · 北京时间 UTC+8";
   renderDecision();
@@ -257,6 +389,7 @@ function show() {
 }
 
 function reset() {
+  pausePlayback();
   for (const [id,value] of Object.entries(defaults)) by(id).value = value;
   for (const box of by("series").querySelectorAll("input")) box.checked = ["S1","S2","S4"].includes(box.value);
   state.focus = "S4";
@@ -266,6 +399,7 @@ function reset() {
 }
 
 function setRange(range, render = true) {
+  pausePlayback();
   state.range=range;
   for (const b of by("ranges").querySelectorAll("button")) {
     b.setAttribute("aria-pressed",String(b.dataset.range===range));
@@ -299,16 +433,18 @@ function exportResult(hourly) {
     csv(rows,prefix+"summary.csv");
     return;
   }
-  const rows = [["北京时间_小时起点","情景","预测","容量_kWh","策略","小时末SOC_pct","动态备用目标_pct","光伏参考_kW","光伏预测_kW","负荷_kW","购电_kW","关键缺供_kW"]];
+  const rows = [["北京时间_小时起点","情景","预测","容量_kWh","策略","小时末SOC_pct","备用目标_pct","光伏参考_kW","滚动首步预测_kW","负荷_kW","购电_kW","关键缺供_kW","充电_kW","放电_kW"]];
   for (const id of seriesIds) {
     const d = state.run.hourly[id];
-    d.time.forEach((t,i) => rows.push([t,scene,model,capacity,id,d.soc[i],d.target[i],d.actual[i],d.forecast[i],d.load[i],d.grid[i],d.unserved[i]]));
+    d.time.forEach((t,i) => rows.push([t,scene,model,capacity,id,d.soc[i],d.target[i],d.actual[i],d.forecast[i],d.load[i],d.grid[i],d.unserved[i],
+      ...(state.context?.battery[state.caseKey]?.[id]?.[i] ?? ["",""])]));
   }
   csv(rows,prefix+"hourly.csv");
 }
 
 const tour = [
-  ["先看停电发生在哪里","默认是岳阳公开检修时段。橙色阴影标出 6 月 13 日 06:00–16:00，可以缩放到这 10 小时。","timeline","notice"],
+  ["先看检修窗口内的光伏预测","对照 P1、P2 与模拟参考。橙色阴影标出 6 月 13 日 06:00–16:00。","forecast",null],
+  ["回放同一小时的调度动作","在检修窗口内逐小时播放，比较 S4 和所选策略的 SOC、充放电、购电和关键缺供。","timeline","notice"],
   ["用三个指标一起判断","同工况比较关键缺供、折算购电费和期末电量。期末留存能揭示仅看购电费用时容易忽略的代价。","trade",null],
   ["交代数据和验证边界","预报来自归档资料，岳阳光伏出力和用户侧条件来自仿真。答辩时可以打开来源和复现口径。","evidence",null]
 ];
@@ -330,8 +466,19 @@ for (const [id,[label]] of Object.entries(strategies)) {
 }
 for (const id of Object.keys(defaults)) by(id).addEventListener("change", show);
 by("reset").addEventListener("click",reset);
-by("inspect").addEventListener("input",changeHour);
+by("inspect").addEventListener("input",() => { pausePlayback(); changeHour(); });
+by("playback-toggle").addEventListener("click",togglePlayback);
 by("ranges").querySelectorAll("button").forEach(b => b.addEventListener("click",()=>setRange(b.dataset.range)));
+by("forecast-hour").addEventListener("input",() => goToHour(forecastStart + Number(by("forecast-hour").value)));
+by("forecast-jump").addEventListener("click",() => goToHour(forecastStart + Number(by("forecast-hour").value)));
+by("forecast-layers").querySelectorAll("button").forEach(button => button.addEventListener("click",() => {
+  if (!state.context || state.layer === button.dataset.layer) return;
+  state.layer = button.dataset.layer;
+  for (const item of by("forecast-layers").querySelectorAll("button")) {
+    item.setAttribute("aria-pressed",String(item === button));
+  }
+  drawForecast().catch(console.error);
+}));
 by("export-summary").addEventListener("click",()=>exportResult(false));
 by("export-hourly").addEventListener("click",()=>exportResult(true));
 by("tour-open").addEventListener("click",()=>{state.step=0;tourStep();by("tour").showModal();});
@@ -345,17 +492,35 @@ by("tour-jump").addEventListener("click",()=>{
   by(target).scrollIntoView();
 });
 
-fetch("results.json",{cache:"no-cache"}).then(res=>{
+async function readJson(path) {
+  const res = await fetch(path,{cache:"no-cache"});
   if (!res.ok) throw new Error("HTTP "+res.status);
   return res.json();
-}).then(payload=>{
-  if (!payload.scenarios || !Array.isArray(payload.forecast_validation) || typeof Plotly === "undefined") {
+}
+
+readJson("results.json").then(payload=>{
+  if (!payload.scenarios || !Array.isArray(payload.forecast_validation)) {
     throw new Error("Incomplete dashboard bundle");
   }
   state.payload=payload;
-  renderForecast();
+  renderValidation();
   show();
 }).catch(error=>{
   by("status").textContent="回放数据加载失败，请刷新页面重试。";
+  console.error(error);
+});
+
+readJson("replay-context.json").then(async context => {
+  if (context.forecast?.length !== forecastHours || context.weather?.length !== 72 || !context.battery) {
+    throw new Error("Incomplete replay context");
+  }
+  state.context = context;
+  if (state.run) renderHour();
+  if (typeof Plotly === "undefined") return;
+  by("forecast-interactive").hidden = false;
+  await drawForecast();
+  if (!by("forecast-data").contains(document.activeElement)) by("forecast-data").open = false;
+}).catch(error => {
+  by("forecast-interactive").hidden = true;
   console.error(error);
 });
